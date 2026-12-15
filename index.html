@@ -22,6 +22,15 @@
   button.on { background: #1a73e8; color: #fff; border-color: #1a73e8; }
   #start { background: #1a73e8; color: #fff; border-color: #1a73e8; font-weight: 600; }
   #deg { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #north {
+    position: absolute; z-index: 1000; right: 12px; top: 50%; width: 44px; height: 44px;
+    border-radius: 50%; background: rgba(255,255,255,.9); box-shadow: 0 1px 5px rgba(0,0,0,.4);
+    display: none; transition: transform .1s linear; font-size: 12px; font-weight: 700; color: #d00;
+    text-align: center;
+  }
+  #north::before { content: ""; display: block; margin: 4px auto 0; width: 0; height: 0;
+    border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 14px solid #d00; }
+  #north span { display: block; line-height: 14px; }
   #msg { font-size: 12px; color: #555; text-align: right; max-width: 55%; }
 </style>
 </head>
@@ -43,9 +52,15 @@
     <option value="50">50 公里</option>
     <option value="100">100 公里</option>
   </select>
+  <select id="orient">
+    <option value="north">正北向上</option>
+    <option value="head">手机方向向上</option>
+  </select>
   <button id="lock">锁定虚线</button>
   <button id="follow" class="on">跟随我</button>
 </div>
+
+<div id="north"><span>北</span></div>
 
 <div id="bottom" class="panel">
   <div><span id="deg">--°</span> <span id="dir"></span></div>
@@ -53,6 +68,7 @@
 </div>
 
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script src="https://unpkg.com/leaflet-rotate@0.6.2/dist/leaflet-rotate.js"></script>
 <script>
 (function () {
   var R = 6371008.8; // 地球半径（米）
@@ -71,7 +87,7 @@
   var labels = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
     { maxZoom: 18 });
 
-  var map = L.map("map", { zoomControl: false }).setView([0, 0], 2);
+  var map = L.map("map", { zoomControl: false, rotate: true, rotateControl: false, touchRotate: false, bearing: 0 }).setView([0, 0], 2);
   var current = null;
   function setBase(name) {
     if (current) map.removeLayer(current);
@@ -89,6 +105,7 @@
   var follow = true;
   var started = false;
   var lenKm = 20;
+  var headUp = false;      // true=手机方向朝上
 
   var me = L.circleMarker([0, 0], { radius: 7, color: "#fff", weight: 2, fillColor: "#1a73e8", fillOpacity: 1 });
   var line = L.polyline([], { color: "#ff2d2d", weight: 3, dashArray: "10 8" });
@@ -105,6 +122,25 @@
   var dirs = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
   function setMsg(t) { document.getElementById("msg").textContent = t; }
 
+  var rotPending = false;
+  function applyRotation() {
+    var north = document.getElementById("north");
+    if (!headUp) {
+      north.style.display = "none";
+      map.setBearing(0);
+      return;
+    }
+    if (heading == null || locked || rotPending) return;
+    rotPending = true;
+    requestAnimationFrame(function () {
+      rotPending = false;
+      var b = (360 - heading) % 360;   // 地图逆时针转过手机朝向，使手机朝向对准屏幕上方
+      map.setBearing(b);
+      north.style.display = "block";
+      north.style.transform = "rotate(" + b + "deg)";
+    });
+  }
+
   function redraw() {
     if (!pos) return;
     me.setLatLng([pos.lat, pos.lon]);
@@ -114,6 +150,7 @@
       line.setLatLngs([[pos.lat, pos.lon], end]);
       document.getElementById("deg").textContent = Math.round(heading) + "°";
       document.getElementById("dir").textContent = dirs[Math.round(heading / 45) % 8];
+      applyRotation();
     }
   }
 
@@ -193,6 +230,10 @@
     this.textContent = "运行中";
     startOrient();   // iOS 要求在点击事件里请求权限
     startGeo();
+  };
+  document.getElementById("orient").onchange = function (e) {
+    headUp = e.target.value === "head";
+    applyRotation();
   };
   document.getElementById("len").onchange = function (e) { lenKm = +e.target.value; redraw(); };
   document.getElementById("lock").onclick = function () {
