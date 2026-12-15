@@ -31,6 +31,16 @@
   #north::before { content: ""; display: block; margin: 4px auto 0; width: 0; height: 0;
     border-left: 6px solid transparent; border-right: 6px solid transparent; border-bottom: 14px solid #d00; }
   #north span { display: block; line-height: 14px; }
+  #cal {
+    position: absolute; z-index: 1001; left: 8px; right: 8px;
+    bottom: calc(70px + env(safe-area-inset-bottom)); display: none;
+    background: rgba(255,255,255,.96); border-radius: 12px; padding: 10px 12px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.35); font-size: 14px; line-height: 1.5;
+  }
+  #cal .row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 6px 0; }
+  #cal h4 { margin: 8px 0 2px; font-size: 14px; }
+  #cal small { color: #555; }
+  #offval { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 56px; text-align: center; }
   #msg { font-size: 12px; color: #555; text-align: right; max-width: 55%; }
 </style>
 </head>
@@ -58,9 +68,28 @@
   </select>
   <button id="lock">锁定虚线</button>
   <button id="follow" class="on">跟随我</button>
+  <button id="calbtn">校准</button>
 </div>
 
 <div id="north"><span>北</span></div>
+
+<div id="cal">
+  <b>校准</b>　<small>手机罗盘常有偏差，且读到的是磁北，和地图的正北相差几度到二十几度（视地区而定）。</small>
+  <h4>① 手动微调</h4>
+  <div class="row">
+    <button data-off="-5">−5°</button><button data-off="-1">−1°</button>
+    <span id="offval">0°</span>
+    <button data-off="1">+1°</button><button data-off="5">+5°</button>
+    <button id="offreset">清零</button>
+  </div>
+  <h4>② 对准地标自动校准（推荐）</h4>
+  <div class="row">
+    <button id="pick">1. 在地图上点选地标</button>
+    <button id="aim" disabled>2. 我已对准</button>
+  </div>
+  <small id="calmsg">选一个看得见、距离 1 公里以上、在地图上能确认位置的目标（山峰、高楼、灯塔等）。越远越准。</small>
+  <div class="row"><button id="calclose">关闭</button></div>
+</div>
 
 <div id="bottom" class="panel">
   <div><span id="deg">--°</span> <span id="dir"></span></div>
@@ -185,6 +214,8 @@
     return (h + 360) % 360;
   }
 
+  var offset = 0;          // 校准偏移（度），加在罗盘读数上
+  try { offset = parseFloat(localStorage.getItem("cl_offset")) || 0; } catch (e) {}
   var smooth = null;
   function onHeading(h) {
     // 圆形平滑，避免抖动
@@ -193,7 +224,7 @@
       var diff = ((h - smooth + 540) % 360) - 180;
       smooth = (smooth + diff * 0.25 + 360) % 360;
     }
-    heading = smooth;
+    heading = (smooth + offset + 360) % 360;
     redraw();
   }
 
@@ -222,6 +253,67 @@
       attach();
     }
   }
+
+  // ---------- 校准 ----------
+  function norm180(a) { return ((a % 360) + 540) % 360 - 180; }
+  function bearingTo(lat1, lon1, lat2, lon2) {
+    var p1 = lat1 * rad, p2 = lat2 * rad, dl = (lon2 - lon1) * rad;
+    var y = Math.sin(dl) * Math.cos(p2);
+    var x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
+    return (Math.atan2(y, x) * deg + 360) % 360;
+  }
+  function distM(lat1, lon1, lat2, lon2) {
+    var p1 = lat1 * rad, p2 = lat2 * rad, dp = p2 - p1, dl = (lon2 - lon1) * rad;
+    var a = Math.sin(dp / 2) * Math.sin(dp / 2) + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) * Math.sin(dl / 2);
+    return 2 * R * Math.asin(Math.sqrt(a));
+  }
+  function setOffset(v) {
+    offset = Math.round(norm180(v) * 10) / 10;
+    try { localStorage.setItem("cl_offset", String(offset)); } catch (e) {}
+    document.getElementById("offval").textContent = (offset > 0 ? "+" : "") + offset + "°";
+    if (smooth != null) heading = (smooth + offset + 360) % 360;
+    redraw();
+  }
+  setOffset(offset);
+
+  var target = null, targetMarker = null, picking = false;
+  var calmsg = document.getElementById("calmsg");
+  var calEl = document.getElementById("cal");
+  document.getElementById("calbtn").onclick = function () {
+    calEl.style.display = calEl.style.display === "block" ? "none" : "block";
+  };
+  document.getElementById("calclose").onclick = function () { calEl.style.display = "none"; picking = false; };
+  Array.prototype.forEach.call(calEl.querySelectorAll("[data-off]"), function (b) {
+    b.onclick = function () { setOffset(offset + parseFloat(b.getAttribute("data-off"))); };
+  });
+  document.getElementById("offreset").onclick = function () { setOffset(0); };
+
+  document.getElementById("pick").onclick = function () {
+    if (!pos) { calmsg.textContent = "请先点“开始”并等到定位成功。"; return; }
+    picking = true;
+    calEl.style.display = "none";   // 收起面板，方便点地图
+    setMsg("请在地图上点选地标位置");
+  };
+  map.on("click", function (e) {
+    if (!picking) return;
+    picking = false;
+    target = e.latlng;
+    if (targetMarker) map.removeLayer(targetMarker);
+    targetMarker = L.circleMarker(target, { radius: 8, color: "#fff", weight: 2, fillColor: "#ffb300", fillOpacity: 1 }).addTo(map);
+    var d = distM(pos.lat, pos.lon, target.lat, target.lng);
+    var b = bearingTo(pos.lat, pos.lon, target.lat, target.lng);
+    calEl.style.display = "block";
+    document.getElementById("aim").disabled = false;
+    calmsg.textContent = "地标距离约 " + (d / 1000).toFixed(1) + " 公里，真实方位 " + (Math.round(b) % 360) +
+      "°。现在把手机背面对准真实世界里的这个目标，保持稳定，再点“我已对准”。" +
+      (d < 1000 ? "（距离不足 1 公里，误差可能较大。）" : "");
+  });
+  document.getElementById("aim").onclick = function () {
+    if (!target || !pos || smooth == null) { calmsg.textContent = "还没有方向读数，请先点“开始”。"; return; }
+    var truth = bearingTo(pos.lat, pos.lon, target.lat, target.lng);
+    setOffset(truth - smooth);   // smooth 是未校准的原始读数
+    calmsg.textContent = "已校准，偏移 " + (offset > 0 ? "+" : "") + offset + "°。虚线现在应该对准地标了。";
+  };
 
   // ---------- 按钮 ----------
   document.getElementById("start").onclick = function () {
