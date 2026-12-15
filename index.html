@@ -4,10 +4,19 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>手机朝向虚线地图</title>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<meta name="theme-color" content="#1a73e8">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="朝向地图">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.css">
 <style>
-  html, body { margin: 0; height: 100%; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  html, body { margin: 0; height: 100%; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; overscroll-behavior: none; }
   #map { position: absolute; inset: 0; }
+  .maplibregl-ctrl-bottom-left, .maplibregl-ctrl-bottom-right { bottom: calc(64px + env(safe-area-inset-bottom)); }
   .panel {
     position: absolute; z-index: 1000; left: 8px; right: 8px;
     background: rgba(255,255,255,.93); border-radius: 12px; padding: 8px 10px;
@@ -96,88 +105,193 @@
   <div id="msg">点“开始”并允许位置与方向权限</div>
 </div>
 
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="https://unpkg.com/leaflet-rotate@0.6.2/dist/leaflet-rotate.js"></script>
+<script src="https://unpkg.com/maplibre-gl@4.7.1/dist/maplibre-gl.js"></script>
 <script>
 (function () {
   var R = 6371008.8; // 地球半径（米）
   var rad = Math.PI / 180, deg = 180 / Math.PI;
+  function setMsg(t) { document.getElementById("msg").textContent = t; }
 
-  // ---------- 底图 ----------
-  var layers = {
-    sat: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
-      { maxZoom: 18, attribution: "Esri World Imagery" }),
-    topo: L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
-      { maxZoom: 17, attribution: "© OpenStreetMap, SRTM | OpenTopoMap" }),
-    osm: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-      { maxZoom: 19, attribution: "© OpenStreetMap contributors" })
-  };
-  // 卫星图上叠加地名标注
-  var labels = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
-    { maxZoom: 18 });
-
-  var map = L.map("map", { zoomControl: false, rotate: true, rotateControl: false, touchRotate: false, bearing: 0 }).setView([0, 0], 2);
-  var current = null;
-  function setBase(name) {
-    if (current) map.removeLayer(current);
-    map.removeLayer(labels);
-    current = layers[name].addTo(map);
-    if (name === "sat") labels.addTo(map);
+  // ---------- 底图（矢量地图：文字始终保持水平，不会随地图旋转而倒置）----------
+  var OFM_STYLE = "https://tiles.openfreemap.org/styles/liberty";
+  var libertyP = null;
+  function getLiberty() {
+    if (!libertyP) {
+      libertyP = fetch(OFM_STYLE).then(function (r) {
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.json();
+      });
+      libertyP.catch(function () { libertyP = null; });
+    }
+    return libertyP.then(function (s) { return JSON.parse(JSON.stringify(s)); });
   }
-  setBase("sat");
+
+  function peakLayer(dark) {
+    return {
+      id: "cl_peak", type: "symbol", source: "openmaptiles", "source-layer": "mountain_peak",
+      minzoom: 7, filter: ["has", "name"],
+      layout: {
+        "text-field": ["concat", ["coalesce", ["get", "name_en"], ["get", "name"]],
+          ["case", ["has", "ele"], ["concat", "\n", ["get", "ele"], " m"], ""]],
+        "text-font": ["Noto Sans Regular"], "text-size": 12, "text-max-width": 8, "text-padding": 4
+      },
+      paint: dark
+        ? { "text-color": "#ffffff", "text-halo-color": "rgba(0,0,0,0.8)", "text-halo-width": 1.6 }
+        : { "text-color": "#5b3a1a", "text-halo-color": "rgba(255,255,255,0.9)", "text-halo-width": 1.6 }
+    };
+  }
+
+  function buildStyle(name, lib) {
+    if (name === "osm") return lib;
+
+    if (name === "topo") {
+      // 山体阴影（无等高线）+ 山峰名称与海拔，叠在矢量底图上
+      lib.sources.cl_dem = {
+        type: "raster-dem", encoding: "terrarium", tileSize: 256, maxzoom: 15,
+        tiles: ["https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png"],
+        attribution: "Terrain: Mapzen / AWS Terrain Tiles"
+      };
+      var hs = { id: "cl_hillshade", type: "hillshade", source: "cl_dem",
+        paint: { "hillshade-exaggeration": 0.7, "hillshade-shadow-color": "#3d3322",
+                 "hillshade-highlight-color": "#ffffff", "hillshade-accent-color": "#5a4a30" } };
+      var at = lib.layers.findIndex(function (l) { return l.id === "waterway_tunnel"; });
+      if (at < 0) at = lib.layers.length;
+      lib.layers.splice(at, 0, hs);
+      lib.layers.push(peakLayer(false));
+      return lib;
+    }
+
+    // 卫星图：Esri 影像 + 矢量地名标注（白字黑边，文字不随地图旋转）
+    var keep = { place: 1, aerodrome_label: 1, water_name: 1, transportation_name: 1 };
+    var syms = lib.layers.filter(function (l) {
+      return l.type === "symbol" && keep[l["source-layer"]] && !/shield/.test(l.id);
+    });
+    syms.forEach(function (l) {
+      l.paint = l.paint || {};
+      l.paint["text-color"] = "#ffffff";
+      l.paint["text-halo-color"] = "rgba(0,0,0,0.8)";
+      l.paint["text-halo-width"] = 1.6;
+      l.paint["text-halo-blur"] = 0;
+    });
+    return {
+      version: 8, glyphs: lib.glyphs, sprite: lib.sprite,
+      sources: {
+        openmaptiles: lib.sources.openmaptiles,
+        cl_sat: { type: "raster", tileSize: 256, maxzoom: 18,
+          tiles: ["https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}"],
+          attribution: "Imagery © Esri, Maxar, Earthstar Geographics" }
+      },
+      layers: [{ id: "cl_sat", type: "raster", source: "cl_sat" }].concat(syms, [peakLayer(true)])
+    };
+  }
+
+  var map = new maplibregl.Map({
+    container: "map",
+    style: { version: 8, sources: {}, layers: [] },
+    center: [0, 20], zoom: 1, maxZoom: 18,
+    dragRotate: false, pitchWithRotate: false, touchPitch: false,
+    attributionControl: { compact: true }
+  });
+  map.touchZoomRotate.disableRotation();
+
+  var baseSeq = 0;
+  function setBase(name) {
+    var my = ++baseSeq;
+    getLiberty().then(function (lib) {
+      if (my !== baseSeq) return;               // 已被后一次切换取代
+      map.setStyle(buildStyle(name, lib), { diff: false });
+    }).catch(function (e) {
+      setMsg("无法加载地图样式（" + e.message + "），请检查网络");
+    });
+  }
   document.getElementById("base").onchange = function (e) { setBase(e.target.value); };
+  setBase("sat");
+
+  map.on("error", function (e) {
+    if (e && e.tile) return;                    // 个别图块缺失不提示
+    setMsg("地图数据加载有问题，请检查网络");
+  });
 
   // ---------- 状态 ----------
   var pos = null;          // {lat, lon, acc}
-  var heading = null;      // 度，0=正北，顺时针
+  var heading = null;      // 度，0=正北，顺时针（已含校准偏移）
   var locked = false;
   var follow = true;
   var started = false;
   var lenKm = 20;
   var headUp = false;      // true=手机方向朝上
 
-  var me = L.circleMarker([0, 0], { radius: 7, color: "#fff", weight: 2, fillColor: "#1a73e8", fillOpacity: 1 });
-  var line = L.polyline([], { color: "#ff2d2d", weight: 3, dashArray: "10 8" });
-  var accCircle = L.circle([0, 0], { radius: 0, color: "#1a73e8", weight: 1, fillOpacity: .1 });
+  // ---------- 地图上的叠加物：我的位置、精度圈、虚线、地标 ----------
+  var EMPTY = { type: "FeatureCollection", features: [] };
+  var data = { me: EMPTY, acc: EMPTY, line: EMPTY, target: EMPTY };
+  function feat(geom) { return { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: geom }] }; }
+
+  function addOverlays() {
+    if (map.getSource("cl_acc")) return;
+    map.addSource("cl_acc", { type: "geojson", data: data.acc });
+    map.addSource("cl_line", { type: "geojson", data: data.line });
+    map.addSource("cl_me", { type: "geojson", data: data.me });
+    map.addSource("cl_target", { type: "geojson", data: data.target });
+    map.addLayer({ id: "cl_acc", type: "fill", source: "cl_acc", paint: { "fill-color": "#1a73e8", "fill-opacity": 0.15 } });
+    map.addLayer({ id: "cl_line_casing", type: "line", source: "cl_line",
+      paint: { "line-color": "#ffffff", "line-width": 5, "line-opacity": 0.7 } });
+    map.addLayer({ id: "cl_line", type: "line", source: "cl_line",
+      paint: { "line-color": "#ff2d2d", "line-width": 3, "line-dasharray": [2.5, 2] } });
+    map.addLayer({ id: "cl_target", type: "circle", source: "cl_target",
+      paint: { "circle-radius": 8, "circle-color": "#ffb300", "circle-stroke-color": "#fff", "circle-stroke-width": 2 } });
+    map.addLayer({ id: "cl_me", type: "circle", source: "cl_me",
+      paint: { "circle-radius": 7, "circle-color": "#1a73e8", "circle-stroke-color": "#fff", "circle-stroke-width": 2 } });
+  }
+  map.on("style.load", addOverlays);
+
+  function put(key, geojson) {
+    data[key] = geojson;
+    var src = map.getSource("cl_" + key);
+    if (src) src.setData(geojson);
+  }
 
   function destination(lat, lon, brg, dist) {
     var d = dist / R, b = brg * rad, p1 = lat * rad, l1 = lon * rad;
     var p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(b));
     var l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p1),
                              Math.cos(d) - Math.sin(p1) * Math.sin(p2));
-    return [p2 * deg, ((l2 * deg + 540) % 360) - 180];
+    return [((l2 * deg + 540) % 360) - 180, p2 * deg];   // [lng, lat]
+  }
+  function circlePoly(lat, lon, r) {
+    var ring = [];
+    for (var i = 0; i <= 48; i++) ring.push(destination(lat, lon, i * 7.5, r));
+    return { type: "Polygon", coordinates: [ring] };
   }
 
   var dirs = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
-  function setMsg(t) { document.getElementById("msg").textContent = t; }
 
   var rotPending = false;
   function applyRotation() {
     var north = document.getElementById("north");
     if (!headUp) {
       north.style.display = "none";
-      map.setBearing(0);
+      if (map.getBearing() !== 0) map.setBearing(0);
       return;
     }
     if (heading == null || locked || rotPending) return;
     rotPending = true;
     requestAnimationFrame(function () {
       rotPending = false;
-      var b = (360 - heading) % 360;   // 地图逆时针转过手机朝向，使手机朝向对准屏幕上方
-      map.setBearing(b);
+      map.setBearing(heading);   // MapLibre 的 bearing = 屏幕上方对应的方位，所以直接用手机朝向
       north.style.display = "block";
-      north.style.transform = "rotate(" + b + "deg)";
+      north.style.transform = "rotate(" + (-heading) + "deg)";
     });
   }
 
   function redraw() {
     if (!pos) return;
-    me.setLatLng([pos.lat, pos.lon]);
-    accCircle.setLatLng([pos.lat, pos.lon]).setRadius(pos.acc || 0);
+    put("me", feat({ type: "Point", coordinates: [pos.lon, pos.lat] }));
+    put("acc", feat(circlePoly(pos.lat, pos.lon, Math.max(pos.acc || 0, 1))));
     if (heading != null && !locked) {
-      var end = destination(pos.lat, pos.lon, heading, lenKm * 1000);
-      line.setLatLngs([[pos.lat, pos.lon], end]);
-      document.getElementById("deg").textContent = Math.round(heading) + "°";
+      put("line", feat({ type: "LineString", coordinates: [
+        [pos.lon, pos.lat], destination(pos.lat, pos.lon, heading, lenKm * 1000)
+      ] }));
+      document.getElementById("deg").textContent = Math.round(heading) % 360 + "°";
       document.getElementById("dir").textContent = dirs[Math.round(heading / 45) % 8];
       applyRotation();
     }
@@ -189,12 +303,8 @@
     navigator.geolocation.watchPosition(function (p) {
       var first = !pos;
       pos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
-      if (first) {
-        me.addTo(map); accCircle.addTo(map); line.addTo(map);
-        map.setView([pos.lat, pos.lon], 12);
-      } else if (follow) {
-        map.panTo([pos.lat, pos.lon], { animate: false });
-      }
+      if (first) map.jumpTo({ center: [pos.lon, pos.lat], zoom: 12 });
+      else if (follow) map.setCenter([pos.lon, pos.lat]);
       setMsg("定位精度约 " + Math.round(pos.acc) + " 米");
       redraw();
     }, function (err) {
@@ -254,6 +364,15 @@
     }
   }
 
+  // ---------- 保持屏幕常亮 ----------
+  function keepAwake() {
+    if (!navigator.wakeLock) return;
+    navigator.wakeLock.request("screen").catch(function () {});
+  }
+  document.addEventListener("visibilitychange", function () {
+    if (started && document.visibilityState === "visible") keepAwake();
+  });
+
   // ---------- 校准 ----------
   function norm180(a) { return ((a % 360) + 540) % 360 - 180; }
   function bearingTo(lat1, lon1, lat2, lon2) {
@@ -276,7 +395,7 @@
   }
   setOffset(offset);
 
-  var target = null, targetMarker = null, picking = false;
+  var target = null, picking = false;
   var calmsg = document.getElementById("calmsg");
   var calEl = document.getElementById("cal");
   document.getElementById("calbtn").onclick = function () {
@@ -297,9 +416,8 @@
   map.on("click", function (e) {
     if (!picking) return;
     picking = false;
-    target = e.latlng;
-    if (targetMarker) map.removeLayer(targetMarker);
-    targetMarker = L.circleMarker(target, { radius: 8, color: "#fff", weight: 2, fillColor: "#ffb300", fillOpacity: 1 }).addTo(map);
+    target = e.lngLat;
+    put("target", feat({ type: "Point", coordinates: [target.lng, target.lat] }));
     var d = distM(pos.lat, pos.lon, target.lat, target.lng);
     var b = bearingTo(pos.lat, pos.lon, target.lat, target.lng);
     calEl.style.display = "block";
@@ -322,6 +440,7 @@
     this.textContent = "运行中";
     startOrient();   // iOS 要求在点击事件里请求权限
     startGeo();
+    keepAwake();
   };
   document.getElementById("orient").onchange = function (e) {
     headUp = e.target.value === "head";
@@ -337,12 +456,17 @@
   document.getElementById("follow").onclick = function () {
     follow = !follow;
     this.classList.toggle("on", follow);
-    if (follow && pos) map.panTo([pos.lat, pos.lon]);
+    if (follow && pos) map.setCenter([pos.lon, pos.lat]);
   };
   map.on("dragstart", function () {
     follow = false;
     document.getElementById("follow").classList.remove("on");
   });
+
+  // ---------- 离线外壳 / 可添加到主屏幕 ----------
+  if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
+    navigator.serviceWorker.register("sw.js").catch(function () {});
+  }
 })();
 </script>
 </body>
