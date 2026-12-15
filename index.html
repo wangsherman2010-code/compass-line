@@ -1,0 +1,216 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>手机朝向虚线地图</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+  html, body { margin: 0; height: 100%; font-family: -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif; }
+  #map { position: absolute; inset: 0; }
+  .panel {
+    position: absolute; z-index: 1000; left: 8px; right: 8px;
+    background: rgba(255,255,255,.93); border-radius: 12px; padding: 8px 10px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.3); font-size: 14px;
+  }
+  #top { top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #bottom { bottom: calc(8px + env(safe-area-inset-bottom)); display: flex; justify-content: space-between; align-items: center; }
+  button, select {
+    font-size: 14px; padding: 7px 10px; border-radius: 8px; border: 1px solid #888;
+    background: #fff; color: #111;
+  }
+  button.on { background: #1a73e8; color: #fff; border-color: #1a73e8; }
+  #start { background: #1a73e8; color: #fff; border-color: #1a73e8; font-weight: 600; }
+  #deg { font-size: 26px; font-weight: 700; font-variant-numeric: tabular-nums; }
+  #msg { font-size: 12px; color: #555; text-align: right; max-width: 55%; }
+</style>
+</head>
+<body>
+<div id="map"></div>
+
+<div id="top" class="panel">
+  <button id="start">开始</button>
+  <select id="base">
+    <option value="sat">卫星图</option>
+    <option value="topo">地形图</option>
+    <option value="osm">普通地图</option>
+  </select>
+  <select id="len">
+    <option value="2">2 公里</option>
+    <option value="5">5 公里</option>
+    <option value="10">10 公里</option>
+    <option value="20" selected>20 公里</option>
+    <option value="50">50 公里</option>
+    <option value="100">100 公里</option>
+  </select>
+  <button id="lock">锁定虚线</button>
+  <button id="follow" class="on">跟随我</button>
+</div>
+
+<div id="bottom" class="panel">
+  <div><span id="deg">--°</span> <span id="dir"></span></div>
+  <div id="msg">点“开始”并允许位置与方向权限</div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+(function () {
+  var R = 6371008.8; // 地球半径（米）
+  var rad = Math.PI / 180, deg = 180 / Math.PI;
+
+  // ---------- 底图 ----------
+  var layers = {
+    sat: L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}",
+      { maxZoom: 18, attribution: "Esri World Imagery" }),
+    topo: L.tileLayer("https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png",
+      { maxZoom: 17, attribution: "© OpenStreetMap, SRTM | OpenTopoMap" }),
+    osm: L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",
+      { maxZoom: 19, attribution: "© OpenStreetMap contributors" })
+  };
+  // 卫星图上叠加地名标注
+  var labels = L.tileLayer("https://server.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}",
+    { maxZoom: 18 });
+
+  var map = L.map("map", { zoomControl: false }).setView([0, 0], 2);
+  var current = null;
+  function setBase(name) {
+    if (current) map.removeLayer(current);
+    map.removeLayer(labels);
+    current = layers[name].addTo(map);
+    if (name === "sat") labels.addTo(map);
+  }
+  setBase("sat");
+  document.getElementById("base").onchange = function (e) { setBase(e.target.value); };
+
+  // ---------- 状态 ----------
+  var pos = null;          // {lat, lon, acc}
+  var heading = null;      // 度，0=正北，顺时针
+  var locked = false;
+  var follow = true;
+  var started = false;
+  var lenKm = 20;
+
+  var me = L.circleMarker([0, 0], { radius: 7, color: "#fff", weight: 2, fillColor: "#1a73e8", fillOpacity: 1 });
+  var line = L.polyline([], { color: "#ff2d2d", weight: 3, dashArray: "10 8" });
+  var accCircle = L.circle([0, 0], { radius: 0, color: "#1a73e8", weight: 1, fillOpacity: .1 });
+
+  function destination(lat, lon, brg, dist) {
+    var d = dist / R, b = brg * rad, p1 = lat * rad, l1 = lon * rad;
+    var p2 = Math.asin(Math.sin(p1) * Math.cos(d) + Math.cos(p1) * Math.sin(d) * Math.cos(b));
+    var l2 = l1 + Math.atan2(Math.sin(b) * Math.sin(d) * Math.cos(p1),
+                             Math.cos(d) - Math.sin(p1) * Math.sin(p2));
+    return [p2 * deg, ((l2 * deg + 540) % 360) - 180];
+  }
+
+  var dirs = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
+  function setMsg(t) { document.getElementById("msg").textContent = t; }
+
+  function redraw() {
+    if (!pos) return;
+    me.setLatLng([pos.lat, pos.lon]);
+    accCircle.setLatLng([pos.lat, pos.lon]).setRadius(pos.acc || 0);
+    if (heading != null && !locked) {
+      var end = destination(pos.lat, pos.lon, heading, lenKm * 1000);
+      line.setLatLngs([[pos.lat, pos.lon], end]);
+      document.getElementById("deg").textContent = Math.round(heading) + "°";
+      document.getElementById("dir").textContent = dirs[Math.round(heading / 45) % 8];
+    }
+  }
+
+  // ---------- 位置 ----------
+  function startGeo() {
+    if (!navigator.geolocation) { setMsg("此浏览器不支持定位"); return; }
+    navigator.geolocation.watchPosition(function (p) {
+      var first = !pos;
+      pos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
+      if (first) {
+        me.addTo(map); accCircle.addTo(map); line.addTo(map);
+        map.setView([pos.lat, pos.lon], 12);
+      } else if (follow) {
+        map.panTo([pos.lat, pos.lon], { animate: false });
+      }
+      setMsg("定位精度约 " + Math.round(pos.acc) + " 米");
+      redraw();
+    }, function (err) {
+      setMsg("定位失败：" + err.message);
+    }, { enableHighAccuracy: true, maximumAge: 1000, timeout: 20000 });
+  }
+
+  // ---------- 方向 ----------
+  // 手机背面（后置摄像头）所指的方向，平拿或竖直拿都适用
+  function backHeading(alpha, beta, gamma) {
+    if (Math.abs(beta) < 25 && Math.abs(gamma) < 25) return (360 - alpha) % 360; // 平放：用手机顶端方向
+    var x = beta * rad, y = gamma * rad, z = alpha * rad;
+    var cY = Math.cos(y), cZ = Math.cos(z), sX = Math.sin(x), sY = Math.sin(y), sZ = Math.sin(z);
+    var Vx = -cZ * sY - sZ * sX * cY;
+    var Vy = -sZ * sY + cZ * sX * cY;
+    var h = Math.atan2(Vx, Vy) * deg;
+    return (h + 360) % 360;
+  }
+
+  var smooth = null;
+  function onHeading(h) {
+    // 圆形平滑，避免抖动
+    if (smooth == null) smooth = h;
+    else {
+      var diff = ((h - smooth + 540) % 360) - 180;
+      smooth = (smooth + diff * 0.25 + 360) % 360;
+    }
+    heading = smooth;
+    redraw();
+  }
+
+  function onOrient(e) {
+    if (e.webkitCompassHeading != null) {          // iOS
+      onHeading(e.webkitCompassHeading);
+    } else if (e.alpha != null && e.beta != null && e.gamma != null) {
+      if (e.absolute === false) { setMsg("此设备没有提供绝对方向（罗盘）"); return; }
+      onHeading(backHeading(e.alpha, e.beta, e.gamma));
+    }
+  }
+
+  function startOrient() {
+    var DOE = window.DeviceOrientationEvent;
+    function attach() {
+      if ("ondeviceorientationabsolute" in window)
+        window.addEventListener("deviceorientationabsolute", onOrient, true);
+      else
+        window.addEventListener("deviceorientation", onOrient, true);
+    }
+    if (DOE && typeof DOE.requestPermission === "function") {   // iOS 13+
+      DOE.requestPermission().then(function (r) {
+        if (r === "granted") attach(); else setMsg("方向权限被拒绝");
+      }).catch(function (e) { setMsg("方向权限错误：" + e); });
+    } else {
+      attach();
+    }
+  }
+
+  // ---------- 按钮 ----------
+  document.getElementById("start").onclick = function () {
+    if (started) return;
+    started = true;
+    this.textContent = "运行中";
+    startOrient();   // iOS 要求在点击事件里请求权限
+    startGeo();
+  };
+  document.getElementById("len").onchange = function (e) { lenKm = +e.target.value; redraw(); };
+  document.getElementById("lock").onclick = function () {
+    locked = !locked;
+    this.classList.toggle("on", locked);
+    this.textContent = locked ? "已锁定（点击解锁）" : "锁定虚线";
+    if (!locked) redraw();
+  };
+  document.getElementById("follow").onclick = function () {
+    follow = !follow;
+    this.classList.toggle("on", follow);
+    if (follow && pos) map.panTo([pos.lat, pos.lon]);
+  };
+  map.on("dragstart", function () {
+    follow = false;
+    document.getElementById("follow").classList.remove("on");
+  });
+})();
+</script>
+</body>
+</html>
