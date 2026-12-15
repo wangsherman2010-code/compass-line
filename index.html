@@ -265,6 +265,25 @@
 
   var dirs = ["北", "东北", "东", "东南", "南", "西南", "西", "西北"];
 
+  // 用户正在缩放/拖动地图时暂停自动旋转：
+  // 程序每次调用 setBearing 都会打断正在进行的手势（捏合缩放、拖动），所以要等手势结束再继续。
+  var gestureHold = false, holdTimer = null;
+  function holdStart() { gestureHold = true; clearTimeout(holdTimer); }
+  function holdEnd(ms) {
+    clearTimeout(holdTimer);
+    holdTimer = setTimeout(function () { gestureHold = false; applyRotation(); }, ms);
+  }
+  (function () {
+    var el = map.getCanvasContainer();
+    el.addEventListener("touchstart", holdStart, { passive: true });
+    function touchEnd(e) { if (!e.touches || e.touches.length === 0) holdEnd(700); }
+    el.addEventListener("touchend", touchEnd, { passive: true });
+    el.addEventListener("touchcancel", touchEnd, { passive: true });
+    el.addEventListener("mousedown", holdStart);
+    window.addEventListener("mouseup", function () { if (gestureHold) holdEnd(700); });
+    el.addEventListener("wheel", function () { holdStart(); holdEnd(600); }, { passive: true });
+  })();
+
   var rotPending = false;
   function applyRotation() {
     var north = document.getElementById("north");
@@ -273,10 +292,11 @@
       if (map.getBearing() !== 0) map.setBearing(0);
       return;
     }
-    if (heading == null || locked || rotPending) return;
+    if (heading == null || locked || rotPending || gestureHold) return;
     rotPending = true;
     requestAnimationFrame(function () {
       rotPending = false;
+      if (gestureHold) return;
       map.setBearing(heading);   // MapLibre 的 bearing = 屏幕上方对应的方位，所以直接用手机朝向
       north.style.display = "block";
       north.style.transform = "rotate(" + (-heading) + "deg)";
@@ -304,7 +324,7 @@
       var first = !pos;
       pos = { lat: p.coords.latitude, lon: p.coords.longitude, acc: p.coords.accuracy };
       if (first) map.jumpTo({ center: [pos.lon, pos.lat], zoom: 12 });
-      else if (follow) map.setCenter([pos.lon, pos.lat]);
+      else if (follow && !gestureHold) map.setCenter([pos.lon, pos.lat]);
       setMsg("定位精度约 " + Math.round(pos.acc) + " 米");
       redraw();
     }, function (err) {
