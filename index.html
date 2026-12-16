@@ -22,7 +22,14 @@
     background: rgba(255,255,255,.93); border-radius: 12px; padding: 8px 10px;
     box-shadow: 0 2px 8px rgba(0,0,0,.3); font-size: 14px;
   }
-  #top { top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  #top { top: calc(8px + env(safe-area-inset-top)); display: flex; flex-wrap: wrap; gap: 6px; align-items: center;
+         transition: transform .25s ease, opacity .25s ease; }
+  #top.hidden { transform: translateY(calc(-100% - 24px - env(safe-area-inset-top))); opacity: 0; pointer-events: none; }
+  #handle {
+    position: absolute; z-index: 1000; top: env(safe-area-inset-top); left: 50%; transform: translateX(-50%);
+    display: none; padding: 7px 22px 8px; border: none; border-radius: 0 0 16px 16px;
+    background: rgba(255,255,255,.88); box-shadow: 0 2px 6px rgba(0,0,0,.35); font-size: 13px; color: #1a73e8; font-weight: 600;
+  }
   #bottom { bottom: calc(8px + env(safe-area-inset-bottom)); display: flex; justify-content: space-between; align-items: center; }
   button, select {
     font-size: 14px; padding: 7px 10px; border-radius: 8px; border: 1px solid #888;
@@ -100,6 +107,8 @@
   <button id="calbtn">校准</button>
   <button id="searchbtn">搜索</button>
 </div>
+
+<button id="handle">▾ 菜单</button>
 
 <div id="north"><span>北</span></div>
 
@@ -642,6 +651,29 @@
     follow = false;
     document.getElementById("follow").classList.remove("on");
   });
+
+  // ---------- 顶部菜单：操作后几秒自动收起，点屏幕上方的“菜单”再展开 ----------
+  (function () {
+    var topEl = document.getElementById("top"), handle = document.getElementById("handle"), timer = null;
+    var HIDE_MS = 5000;
+    function hide() {
+      var a = document.activeElement;
+      if (a && (a.tagName === "SELECT" || a.tagName === "INPUT")) { arm(); return; }   // 正在选择时不收起
+      topEl.classList.add("hidden");
+      handle.style.display = "block";
+    }
+    function arm() { clearTimeout(timer); timer = setTimeout(hide, HIDE_MS); }
+    function show() {
+      topEl.classList.remove("hidden");
+      handle.style.display = "none";
+      arm();
+    }
+    ["touchstart", "mousedown", "change", "focusin", "click"].forEach(function (ev) {
+      topEl.addEventListener(ev, arm, true);
+    });
+    handle.onclick = show;
+    arm();
+  })();
 
   // ---------- 离线外壳 / 可添加到主屏幕 ----------
   if ("serviceWorker" in navigator && /^https?:$/.test(location.protocol)) {
