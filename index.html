@@ -64,12 +64,13 @@
     <option value="osm">普通地图</option>
   </select>
   <select id="len">
-    <option value="2">2 公里</option>
+    <option value="auto" selected>虚线：铺满屏幕</option>
     <option value="5">5 公里</option>
-    <option value="10">10 公里</option>
-    <option value="20" selected>20 公里</option>
+    <option value="20">20 公里</option>
     <option value="50">50 公里</option>
     <option value="100">100 公里</option>
+    <option value="300">300 公里</option>
+    <option value="1000">1000 公里</option>
   </select>
   <select id="orient">
     <option value="north">正北向上</option>
@@ -218,7 +219,8 @@
   var locked = false;
   var follow = true;
   var started = false;
-  var lenKm = 20;
+  var lenMode = "auto";    // "auto" = 自动延长到超出屏幕边缘；否则是固定公里数
+  var lineHeading = null;  // 虚线当前使用的方向（锁定时保持不变）
   var headUp = false;      // true=手机方向朝上
 
   // ---------- 地图上的叠加物：我的位置、精度圈、虚线、地标 ----------
@@ -303,17 +305,48 @@
     });
   }
 
+  // 虚线长度：自动模式下，长度始终超出屏幕最远的角，所以无论怎样缩放、拖动、旋转，
+  // 红线都会穿过整个屏幕。沿途加密取点，使长线贴合地球曲面（大圆航线）。
+  function lineLengthM() {
+    if (lenMode !== "auto") return +lenMode * 1000;
+    var b = map.getBounds(), far = 0;
+    [[b.getWest(), b.getSouth()], [b.getWest(), b.getNorth()],
+     [b.getEast(), b.getSouth()], [b.getEast(), b.getNorth()]].forEach(function (c) {
+      far = Math.max(far, distM(pos.lat, pos.lon, c[1], c[0]));
+    });
+    return Math.min(Math.max(far * 1.3 + 1000, 2000), 3000000);
+  }
+  function updateLine() {
+    if (!pos || lineHeading == null) return;
+    var len = lineLengthM();
+    var n = Math.max(2, Math.min(120, Math.ceil(len / 25000)));
+    var coords = [[pos.lon, pos.lat]];
+    for (var i = 1; i <= n; i++) {
+      var c = destination(pos.lat, pos.lon, lineHeading, len * i / n);
+      c[0] = pos.lon + norm180(c[0] - pos.lon);      // 经度连续，跨 180° 经线也不断开
+      coords.push(c);
+    }
+    put("line", feat({ type: "LineString", coordinates: coords }));
+  }
+  var linePending = false;
+  map.on("move", function () {
+    if (lenMode !== "auto" || linePending) return;
+    linePending = true;
+    requestAnimationFrame(function () { linePending = false; updateLine(); });
+  });
+
   function redraw() {
     if (!pos) return;
     put("me", feat({ type: "Point", coordinates: [pos.lon, pos.lat] }));
     put("acc", feat(circlePoly(pos.lat, pos.lon, Math.max(pos.acc || 0, 1))));
     if (heading != null && !locked) {
-      put("line", feat({ type: "LineString", coordinates: [
-        [pos.lon, pos.lat], destination(pos.lat, pos.lon, heading, lenKm * 1000)
-      ] }));
+      lineHeading = heading;
+      updateLine();
       document.getElementById("deg").textContent = Math.round(heading) % 360 + "°";
       document.getElementById("dir").textContent = dirs[Math.round(heading / 45) % 8];
       applyRotation();
+    } else if (locked) {
+      updateLine();   // 锁定时方向不变，但起点跟着我的位置、长度跟着缩放
     }
   }
 
@@ -466,7 +499,7 @@
     headUp = e.target.value === "head";
     applyRotation();
   };
-  document.getElementById("len").onchange = function (e) { lenKm = +e.target.value; redraw(); };
+  document.getElementById("len").onchange = function (e) { lenMode = e.target.value; updateLine(); };
   document.getElementById("lock").onclick = function () {
     locked = !locked;
     this.classList.toggle("on", locked);
