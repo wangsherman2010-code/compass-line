@@ -50,6 +50,25 @@
   #cal h4 { margin: 8px 0 2px; font-size: 14px; }
   #cal small { color: #555; }
   #offval { font-weight: 700; font-variant-numeric: tabular-nums; min-width: 56px; text-align: center; }
+  #search {
+    position: absolute; z-index: 1001; left: 8px; right: 8px;
+    bottom: calc(70px + env(safe-area-inset-bottom)); display: none;
+    background: rgba(255,255,255,.97); border-radius: 12px; padding: 10px 12px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.35); font-size: 14px;
+  }
+  #search .row { display: flex; gap: 6px; margin-bottom: 6px; }
+  #q { flex: 1; min-width: 0; font-size: 16px; padding: 7px 10px; border-radius: 8px; border: 1px solid #888; }
+  #results { max-height: 38vh; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+  #results li { padding: 8px 4px; border-top: 1px solid #ddd; cursor: pointer; line-height: 1.35; }
+  #results li small { color: #555; display: block; }
+  #results li.none { color: #777; cursor: default; }
+  #place {
+    position: absolute; z-index: 1001; left: 8px; right: 8px;
+    bottom: calc(70px + env(safe-area-inset-bottom)); display: none;
+    background: rgba(255,255,255,.97); border-radius: 12px; padding: 10px 12px;
+    box-shadow: 0 2px 8px rgba(0,0,0,.35); font-size: 14px; line-height: 1.45;
+  }
+  #place .row { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   #msg { font-size: 12px; color: #555; text-align: right; max-width: 55%; }
 </style>
 </head>
@@ -79,6 +98,7 @@
   <button id="lock">锁定虚线</button>
   <button id="follow" class="on">跟随我</button>
   <button id="calbtn">校准</button>
+  <button id="searchbtn">搜索</button>
 </div>
 
 <div id="north"><span>北</span></div>
@@ -99,6 +119,24 @@
   </div>
   <small id="calmsg">选一个看得见、距离 1 公里以上、在地图上能确认位置的目标（山峰、高楼、灯塔等）。越远越准。</small>
   <div class="row"><button id="calclose">关闭</button></div>
+</div>
+
+<div id="search">
+  <div class="row">
+    <input id="q" type="search" placeholder="输入地名，如 Mount Victoria、东京塔" enterkeyhint="search" autocomplete="off">
+    <button id="qgo">搜索</button>
+  </div>
+  <ul id="results"></ul>
+  <div class="row" style="margin:6px 0 0"><button id="qclose">关闭</button></div>
+</div>
+
+<div id="place">
+  <b id="pname"></b>
+  <div id="pinfo"></div>
+  <div class="row">
+    <button id="pcal">设为校准地标</button>
+    <button id="pclear">清除标记</button>
+  </div>
 </div>
 
 <div id="bottom" class="panel">
@@ -225,7 +263,7 @@
 
   // ---------- 地图上的叠加物：我的位置、精度圈、虚线、地标 ----------
   var EMPTY = { type: "FeatureCollection", features: [] };
-  var data = { me: EMPTY, acc: EMPTY, line: EMPTY, target: EMPTY };
+  var data = { me: EMPTY, acc: EMPTY, line: EMPTY, target: EMPTY, place: EMPTY };
   function feat(geom) { return { type: "FeatureCollection", features: [{ type: "Feature", properties: {}, geometry: geom }] }; }
 
   function addOverlays() {
@@ -234,6 +272,7 @@
     map.addSource("cl_line", { type: "geojson", data: data.line });
     map.addSource("cl_me", { type: "geojson", data: data.me });
     map.addSource("cl_target", { type: "geojson", data: data.target });
+    map.addSource("cl_place", { type: "geojson", data: data.place });
     map.addLayer({ id: "cl_acc", type: "fill", source: "cl_acc", paint: { "fill-color": "#1a73e8", "fill-opacity": 0.15 } });
     map.addLayer({ id: "cl_line_casing", type: "line", source: "cl_line",
       paint: { "line-color": "#ffffff", "line-width": 5, "line-opacity": 0.7 } });
@@ -241,6 +280,8 @@
       paint: { "line-color": "#ff2d2d", "line-width": 3, "line-dasharray": [2.5, 2] } });
     map.addLayer({ id: "cl_target", type: "circle", source: "cl_target",
       paint: { "circle-radius": 8, "circle-color": "#ffb300", "circle-stroke-color": "#fff", "circle-stroke-width": 2 } });
+    map.addLayer({ id: "cl_place", type: "circle", source: "cl_place",
+      paint: { "circle-radius": 9, "circle-color": "#8e24aa", "circle-stroke-color": "#fff", "circle-stroke-width": 2.5 } });
     map.addLayer({ id: "cl_me", type: "circle", source: "cl_me",
       paint: { "circle-radius": 7, "circle-color": "#1a73e8", "circle-stroke-color": "#fff", "circle-stroke-width": 2 } });
   }
@@ -453,6 +494,7 @@
   var calEl = document.getElementById("cal");
   document.getElementById("calbtn").onclick = function () {
     calEl.style.display = calEl.style.display === "block" ? "none" : "block";
+    document.getElementById("search").style.display = "none"; document.getElementById("place").style.display = "none";
   };
   document.getElementById("calclose").onclick = function () { calEl.style.display = "none"; picking = false; };
   Array.prototype.forEach.call(calEl.querySelectorAll("[data-off]"), function (b) {
@@ -466,10 +508,8 @@
     calEl.style.display = "none";   // 收起面板，方便点地图
     setMsg("请在地图上点选地标位置");
   };
-  map.on("click", function (e) {
-    if (!picking) return;
-    picking = false;
-    target = e.lngLat;
+  function setCalTarget(ll) {
+    target = { lat: ll.lat, lng: ll.lng };
     put("target", feat({ type: "Point", coordinates: [target.lng, target.lat] }));
     var d = distM(pos.lat, pos.lon, target.lat, target.lng);
     var b = bearingTo(pos.lat, pos.lon, target.lat, target.lng);
@@ -478,12 +518,99 @@
     calmsg.textContent = "地标距离约 " + (d / 1000).toFixed(1) + " 公里，真实方位 " + (Math.round(b) % 360) +
       "°。现在把手机背面对准真实世界里的这个目标，保持稳定，再点“我已对准”。" +
       (d < 1000 ? "（距离不足 1 公里，误差可能较大。）" : "");
+  }
+  map.on("click", function (e) {
+    if (!picking) return;
+    picking = false;
+    setCalTarget(e.lngLat);
   });
   document.getElementById("aim").onclick = function () {
     if (!target || !pos || smooth == null) { calmsg.textContent = "还没有方向读数，请先点“开始”。"; return; }
     var truth = bearingTo(pos.lat, pos.lon, target.lat, target.lng);
     setOffset(truth - smooth);   // smooth 是未校准的原始读数
     calmsg.textContent = "已校准，偏移 " + (offset > 0 ? "+" : "") + offset + "°。虚线现在应该对准地标了。";
+  };
+
+  // ---------- 搜索地点（OpenStreetMap Nominatim，只在点“搜索”或按回车时查询） ----------
+  var searchEl = document.getElementById("search"), placeEl = document.getElementById("place");
+  var resultsEl = document.getElementById("results"), qEl = document.getElementById("q");
+  var place = null;
+
+  function describe(ll) {
+    if (!pos) return "（点“开始”获得定位后，会显示距离和方位）";
+    var d = distM(pos.lat, pos.lon, ll.lat, ll.lng), b = bearingTo(pos.lat, pos.lon, ll.lat, ll.lng);
+    var ds = d >= 10000 ? Math.round(d / 1000) + " 公里" : d >= 1000 ? (d / 1000).toFixed(1) + " 公里" : Math.round(d) + " 米";
+    return "距离你 " + ds + "，方位 " + (Math.round(b) % 360) + "°（" + dirs[Math.round(b / 45) % 8] + "）";
+  }
+  function showResults(list) {
+    resultsEl.textContent = "";
+    if (!list.length) {
+      var n = document.createElement("li"); n.className = "none"; n.textContent = "没有找到，换个写法试试（可加上城市或国家）";
+      resultsEl.appendChild(n); return;
+    }
+    list.forEach(function (r) {
+      var li = document.createElement("li");
+      var parts = (r.display_name || "").split(", ");
+      li.appendChild(document.createTextNode(r.name || parts[0] || "(未命名)"));
+      var sm = document.createElement("small");
+      sm.textContent = parts.slice(1, 4).join("，") + (pos ? " · " + describe({ lat: +r.lat, lng: +r.lon }) : "");
+      li.appendChild(sm);
+      li.onclick = function () { choosePlace(r); };
+      resultsEl.appendChild(li);
+    });
+  }
+  function doSearch() {
+    var q = qEl.value.trim();
+    if (!q) return;
+    var go = document.getElementById("qgo"); go.disabled = true;
+    resultsEl.textContent = ""; var w = document.createElement("li"); w.className = "none"; w.textContent = "搜索中…"; resultsEl.appendChild(w);
+    fetch("https://nominatim.openstreetmap.org/search?format=jsonv2&limit=8&accept-language=zh,en&q=" + encodeURIComponent(q))
+      .then(function (r) { if (!r.ok) throw new Error("HTTP " + r.status); return r.json(); })
+      .then(showResults)
+      .catch(function (e) {
+        resultsEl.textContent = "";
+        var n = document.createElement("li"); n.className = "none"; n.textContent = "搜索失败（" + e.message + "），请检查网络后重试";
+        resultsEl.appendChild(n);
+      })
+      .then(function () { go.disabled = false; });
+  }
+  function choosePlace(r) {
+    place = { lat: +r.lat, lng: +r.lon };
+    var parts = (r.display_name || "").split(", ");
+    put("place", feat({ type: "Point", coordinates: [place.lng, place.lat] }));
+    document.getElementById("pname").textContent = r.name || parts[0] || "所选地点";
+    document.getElementById("pinfo").textContent = parts.slice(1, 4).join("，") + "\n" + describe(place);
+    document.getElementById("pinfo").style.whiteSpace = "pre-line";
+    searchEl.style.display = "none"; placeEl.style.display = "block";
+    // 视角移到能同时看到你和该地点；地图动画期间暂停自动旋转，否则会被打断
+    follow = false; document.getElementById("follow").classList.remove("on");
+    holdStart();
+    map.once("moveend", function () { holdEnd(400); });
+    if (pos) {
+      map.fitBounds([[Math.min(pos.lon, place.lng), Math.min(pos.lat, place.lat)],
+                     [Math.max(pos.lon, place.lng), Math.max(pos.lat, place.lat)]],
+        { padding: { top: 130, bottom: 190, left: 50, right: 50 }, maxZoom: 14, duration: 1200 });
+    } else {
+      map.flyTo({ center: [place.lng, place.lat], zoom: 12, duration: 1200 });
+    }
+  }
+  document.getElementById("searchbtn").onclick = function () {
+    var open = searchEl.style.display === "block";
+    searchEl.style.display = open ? "none" : "block";
+    placeEl.style.display = "none"; calEl.style.display = "none";
+    if (!open) setTimeout(function () { qEl.focus(); }, 50);
+  };
+  document.getElementById("qgo").onclick = doSearch;
+  qEl.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); doSearch(); } });
+  document.getElementById("qclose").onclick = function () { searchEl.style.display = "none"; };
+  document.getElementById("pclear").onclick = function () {
+    place = null; put("place", EMPTY); placeEl.style.display = "none";
+  };
+  document.getElementById("pcal").onclick = function () {
+    if (!place) return;
+    if (!pos) { document.getElementById("pinfo").textContent = "请先点“开始”并等到定位成功，再设为校准地标。"; return; }
+    placeEl.style.display = "none";
+    setCalTarget(place);
   };
 
   // ---------- 按钮 ----------
